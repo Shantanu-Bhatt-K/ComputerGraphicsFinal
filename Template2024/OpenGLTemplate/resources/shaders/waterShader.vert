@@ -1,8 +1,8 @@
 #version 400 core
-int seed=1;
+uint seed=1;
 float random() {
-   seed = seed * 22695477 + 1;
-	return (seed>>16)&0x7fff;
+    seed = seed * 22695477u + 1u;
+    return float((seed >> 16) & 0x7fffu) / 32768.0;
 }
 
 // Structure for matrices
@@ -76,28 +76,65 @@ vec3 PhongModel(vec4 eyePosition, vec3 eyeNorm)
 	// 
 
 }
+
+
 vec3 UpdatePosition(vec3 p)
 {
-	vec2 planeVec=vec2(p.x,p.z);
-	float seed =p.x*0.17f+p.z*0.23f;
-	float tangent=0;
-	float binormal=0;
-	for(int i=0;i<40;i++)
-	{
-		
-		vec2 randVec=vec2(cos(seed),sin(seed));
-		float angle=dot(planeVec,randVec)*0.05f*pow(1.3,i) + t*0.001f*pow(1.2,i);
-		 p.y+=4*pow(1.718,1*pow(0.65,i)*(sin(angle)-1));
-		 tangent+=2*randVec.x*0.07f*pow(1.2,i)*1*pow(0.65,i)*cos(angle)*pow(2.718,1*pow(0.65,i)*(sin(angle)-1));
-		 binormal+=2*randVec.y*0.07f*pow(1.2,i)*1*pow(0.65,i)*cos(angle)*pow(2.718,1*pow(0.65,i)*(sin(angle)-1));
-		  seed=random();
-	}
-	tangentVec=vec3(1,0,tangent);
-	binormalVec=vec3(0,1,binormal);
-	normalVec= normalize(cross(tangentVec,binormalVec));
-	p.x+=6*tangent;
-	p.z+=6*binormal;
-	return p;
+    vec2 planeVec = vec2(p.x, p.z);
+
+    // Fixed seed: every vertex shares the same wave directions.
+    // Per-vertex variation comes only from planeVec.
+    seed = 1u;
+
+    // ---------------- tunable knobs ----------------
+    const float HEIGHT     = 10.0;   // base wave height
+    const float SPEED      = 0.002;  // raise for faster motion
+    const float CHOP       = 6.0;    // lateral push; lower if crests pinch into spikes
+    const float SHARPNESS  = 1.0;    // exp peakiness; >1 = sharper crests
+    const float GAIN       = 0.9;   // per-octave amplitude falloff (lower = smoother)
+    const float FREQ_BASE  = 1.3;    // per-octave frequency growth
+    const float SPEED_BASE = 1.2;    // high octaves travel faster
+    const int   OCTAVES    = 30;
+    const float TWO_PI     = 6.2831853;
+    // -----------------------------------------------
+
+    float amp      = 1.0;
+    float tangent  = 0.0;   // accumulates dHeight/dx
+    float binormal = 0.0;   // accumulates dHeight/dz
+
+    for (int i = 0; i < OCTAVES; i++)
+    {
+        // draw a normalized value in [0,1), turn it into an angle, THEN take cos/sin.
+        // never feed the raw integer seed into cos/sin.
+        float r       = float((seed >> 16) & 0x7fffu) / 32768.0;  // [0,1)
+        float a       = r * TWO_PI;                               // [0,2π)
+        vec2  randVec = vec2(cos(a), sin(a));                     // shared direction this octave
+
+        float freq  = 0.05 * pow(FREQ_BASE, float(i));
+        float decay = SHARPNESS * pow(0.65, float(i));
+        float angle = dot(planeVec, randVec) * freq
+                    + t * SPEED * pow(SPEED_BASE, float(i));
+
+        float wave  = exp(decay * (sin(angle) - 1.0));   // base e
+        float dWave = decay * cos(angle) * wave;          // d(wave)/d(angle)
+
+        p.y      += amp * HEIGHT * wave;
+        tangent  += amp * HEIGHT * dWave * randVec.x * freq;
+        binormal += amp * HEIGHT * dWave * randVec.y * freq;
+
+        amp *= GAIN;
+
+        seed = seed * 22695477u + 1u;   // advance LCG (same progression every vertex)
+    }
+
+    // slope lives in the y component (xz is the ground plane)
+    tangentVec  = vec3(1.0, tangent,  0.0);
+    binormalVec = vec3(0.0, binormal, 1.0);
+    normalVec   = normalize(cross(binormalVec, tangentVec)); // -> (-tangent, 1, -binormal)
+
+    p.x += CHOP * tangent;
+    p.z += CHOP * binormal;
+    return p;
 }
 // This is the entry point into the vertex shader
 void main()
